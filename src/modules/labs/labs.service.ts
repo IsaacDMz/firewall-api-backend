@@ -1,7 +1,9 @@
-import { BadGatewayException, BadRequestException, ConflictException, HttpException, Injectable, NotFoundException } from '@nestjs/common'
+import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, HttpException, Injectable, NotFoundException } from '@nestjs/common'
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm'
-import { DataSource, EntityManager, Repository } from 'typeorm'
+import { DataSource, EntityManager, IsNull, Repository } from 'typeorm'
 import { AuthenticatedUser } from '../../common/auth/authenticated-user.interface'
+import { LabTeacherAssignment } from '../../database/entities/lab-teacher-assignment.entity'
+import { UserRole } from '../../database/entities/user.entity'
 import { Block } from '../../database/entities/block.entity'
 import { Lab, LabStatus } from '../../database/entities/lab.entity'
 import { AuditResult } from '../../database/entities/audit-log.entity'
@@ -26,20 +28,22 @@ export class LabsService {
   ) {}
 
   async findAll(query: ListLabsQueryDto = {}): Promise<LabResponse[]> {
+    if (query.blockId && query.withoutBlock === 'true') throw new BadRequestException({ message: 'blockId and withoutBlock=true cannot be combined', code: 'BAD_REQUEST' })
     const labs = await this.labsRepository.find({
-      ...(query.blockId !== undefined ? { where: { blockId: query.blockId } } : {}),
+      ...(query.withoutBlock === 'true' ? { where: { blockId: IsNull() } } : query.blockId !== undefined ? { where: { blockId: query.blockId } } : {}),
       relations: { block: true },
       order: { name: 'ASC' },
     })
     return labs.map((lab) => this.toResponse(lab))
   }
 
-  async checkFirewallStatus(id: number): Promise<LabFirewallStatusResponse> {
+  async checkFirewallStatus(id: number, user: AuthenticatedUser): Promise<LabFirewallStatusResponse> {
     const lab = await this.labsRepository.findOneBy({ id })
     if (!lab) {
       throw new NotFoundException({ message: 'Lab not found', code: 'LAB_NOT_FOUND' })
     }
 
+    await this.authorizeFirewall(id, user, this.dataSource.manager)
     const observation = await this.firewallService.observeSubnet(lab.subnet)
     return {
       labId: lab.id,
@@ -58,7 +62,10 @@ export class LabsService {
 
     let result: LabFirewallReconcileResponse
     try {
-      result = await this.withLockedLab(id, (_manager, lab) => this.applyStoredPolicy(lab))
+      result = await this.withLockedLab(id, async (manager, lab) => {
+        await this.authorizeFirewall(id, user, manager)
+        return this.applyStoredPolicy(lab)
+      })
     } catch (error) {
       const response = error instanceof HttpException ? error.getResponse() : null
       const code = typeof response === 'object' && response !== null && 'code' in response ? response.code : 'INTERNAL_SERVER_ERROR'
@@ -121,25 +128,24 @@ export class LabsService {
 
   async create(data: CreateLabDto, user: AuthenticatedUser, requestId: string): Promise<LabResponse> {
     const status = data.status ?? LabStatus.BLOQUEADO
-    await this.getBlock(data.blockId)
     await this.ensureSubnetAvailable(data.subnet)
-
     try {
-      if (status === LabStatus.BLOQUEADO) {
-        const response = await this.dataSource.transaction(async (manager) => {
-          const labs = manager.getRepository(Lab)
-          const lab = await labs.save(labs.create({ name: data.name, blockId: data.blockId, subnet: data.subnet, status }))
-          await this.firewallService.blockInternet(lab.subnet, lab.id)
-          return this.toResponse(await labs.findOneOrFail({ where: { id: lab.id }, relations: { block: true } }))
+      const response = await this.dataSource.transaction(async (manager) => {
+        if (data.blockId) await this.getBlock(data.blockId, manager.getRepository(Block), true)
+        const labs = manager.getRepository(Lab)
+        const lab = await labs.save(labs.create({ name: data.name, blockId: data.blockId ?? null, subnet: data.subnet, status, updatedBy: user.id }))
+        if (status === LabStatus.BLOQUEADO) await this.firewallService.blockInternet(lab.subnet, lab.id)
+        const response = this.toResponse(await labs.findOneOrFail({ where: { id: lab.id }, relations: { block: true } }))
+        await this.auditService.recordInTransaction(manager, {
+          actor: user,
+          action: 'LAB_CREATED',
+          resourceType: 'LAB',
+          resourceId: response.id,
+          requestId,
+          details: { name: response.name, blockId: data.blockId ?? null, subnet: response.subnet, status: response.status },
         })
-        await this.auditService.record({ actor: user, action: 'LAB_CREATED', resourceType: 'LAB', resourceId: response.id, requestId, details: { name: response.name, blockId: data.blockId, subnet: response.subnet, status: response.status } })
         return response
-      }
-
-      const lab = this.labsRepository.create({ name: data.name, blockId: data.blockId, subnet: data.subnet, status })
-      const saved = await this.labsRepository.save(lab)
-      const response = this.toResponse(await this.labsRepository.findOneOrFail({ where: { id: saved.id }, relations: { block: true } }))
-      await this.auditService.record({ actor: user, action: 'LAB_CREATED', resourceType: 'LAB', resourceId: response.id, requestId, details: { name: response.name, blockId: data.blockId, subnet: response.subnet, status: response.status } })
+      })
       return response
     } catch (error) {
       this.handleUniqueViolation(error)
@@ -147,6 +153,7 @@ export class LabsService {
   }
 
   async update(id: number, data: UpdateLabDto, user: AuthenticatedUser, requestId: string): Promise<LabResponse> {
+    if (user.role !== UserRole.ADMIN) throw new ForbiddenException({ message: 'Administrator required', code: 'FORBIDDEN' })
     return this.withLockedLab(id, (manager) => this.updateLocked(id, data, user, requestId, manager))
   }
 
@@ -166,7 +173,7 @@ export class LabsService {
     }
 
     if (data.blockId && data.blockId !== lab.blockId) {
-      await this.getBlock(data.blockId, manager.getRepository(Block))
+      await this.getBlock(data.blockId, manager.getRepository(Block), true)
     }
 
     let firewallChanged = false
@@ -185,9 +192,10 @@ export class LabsService {
 
     try {
       const updated = await labs.save({
-        ...lab,
+        id: lab.id,
         name: data.name ?? lab.name,
-        blockId: data.blockId ?? lab.blockId,
+        blockId: data.blockId === undefined ? lab.blockId : data.blockId,
+        updatedBy: user.id,
         subnet,
       })
       const response = this.toResponse(await labs.findOneOrFail({ where: { id: updated.id }, relations: { block: true } }))
@@ -209,7 +217,10 @@ export class LabsService {
   }
 
   async updateStatus(id: number, data: UpdateLabStatusDto, user: AuthenticatedUser, requestId: string): Promise<LabResponse> {
-    return this.withLockedLab(id, (manager) => this.updateStatusLocked(id, data, user, requestId, manager))
+    return this.withLockedLab(id, async (manager) => {
+      await this.authorizeFirewall(id, user, manager)
+      return this.updateStatusLocked(id, data, user, requestId, manager)
+    })
   }
 
   private async updateStatusLocked(id: number, data: UpdateLabStatusDto, user: AuthenticatedUser, requestId: string, manager: EntityManager): Promise<LabResponse> {
@@ -231,7 +242,7 @@ export class LabsService {
     }
 
     const previousStatus = lab.status
-    const updated = await labs.save({ ...lab, status: data.status })
+    const updated = await labs.save({ ...lab, status: data.status, updatedBy: user.id })
     await this.historyService.recordStatusChange(manager, { user, lab, previousStatus, newStatus: data.status, requestId })
     await this.auditService.recordInTransaction(manager, {
       actor: user,
@@ -242,6 +253,25 @@ export class LabsService {
       details: { previousStatus, newStatus: data.status },
     })
     return this.toResponse(updated)
+  }
+
+  private async authorizeFirewall(id: number, user: AuthenticatedUser, manager: EntityManager): Promise<void> {
+    if (user.role === UserRole.ADMIN) return
+    if (user.role !== UserRole.PROFESSOR || !(await manager.getRepository(LabTeacherAssignment).exists({ where: { labId: id, teacherId: user.id, removedAt: IsNull() } }))) {
+      throw new ForbiddenException({ message: 'An active lab assignment is required', code: 'LAB_ACCESS_DENIED' })
+    }
+  }
+
+  async remove(id: number, user: AuthenticatedUser, requestId: string): Promise<void> {
+    if (user.role !== UserRole.ADMIN) throw new ForbiddenException({ message: 'Administrator required', code: 'FORBIDDEN' })
+    return this.withLockedLab(id, async (manager, lab) => {
+      if (lab.status === LabStatus.BLOQUEADO) throw new ConflictException({ message: 'Lab has an active blocking policy', code: 'LAB_BLOCKING_POLICY_ACTIVE' })
+      const observation = await this.firewallService.observeSubnet(lab.subnet)
+      if (observation.status === 'desconhecido' || observation.error) throw new BadGatewayException({ message: 'Cannot safely verify firewall state', code: 'LAB_FIREWALL_STATE_UNVERIFIED' })
+      if (observation.status === 'bloqueado') throw new ConflictException({ message: 'Lab is blocked in firewall', code: 'LAB_BLOCKING_POLICY_ACTIVE' })
+      await manager.getRepository(Lab).save({ ...lab, deletedAt: new Date(), deletedBy: user.id, updatedBy: user.id })
+      await this.auditService.recordInTransaction(manager, { actor: user, action: 'LAB_DELETED', resourceType: 'LAB', resourceId: id, requestId, details: { name: lab.name } })
+    })
   }
 
   private async withLockedLab<T>(id: number, operation: (manager: EntityManager, lab: Lab) => Promise<T>): Promise<T> {
@@ -285,14 +315,14 @@ export class LabsService {
     return {
       id: lab.id,
       name: lab.name,
-      block: { id: lab.block.id, name: lab.block.name },
+      block: lab.block ? { id: lab.block.id, name: lab.block.name } : null,
       subnet: lab.subnet,
       status: lab.status,
     }
   }
 
-  private async getBlock(id: string, blocks = this.blocksRepository): Promise<Block> {
-    const block = await blocks.findOneBy({ id })
+  private async getBlock(id: string, blocks = this.blocksRepository, lock = false): Promise<Block> {
+    const block = lock ? await blocks.findOne({ where: { id }, lock: { mode: 'pessimistic_write' } }) : await blocks.findOneBy({ id })
 
     if (!block) {
       throw new NotFoundException({ message: 'Block not found', code: 'BLOCK_NOT_FOUND' })
@@ -302,7 +332,7 @@ export class LabsService {
   }
 
   private async ensureSubnetAvailable(subnet: string, currentLabId?: number, labs = this.labsRepository): Promise<void> {
-    const query = labs.createQueryBuilder('lab').where('CAST(lab.subnet AS cidr) && CAST(:subnet AS cidr)', { subnet })
+    const query = labs.createQueryBuilder('lab').withDeleted().where('CAST(lab.subnet AS cidr) && CAST(:subnet AS cidr)', { subnet })
 
     if (currentLabId !== undefined) {
       query.andWhere('lab.id != :currentLabId', { currentLabId })

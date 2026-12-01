@@ -12,8 +12,9 @@ export class CreateLabDto {
   @MaxLength(120)
   name!: string
 
+  @IsOptional()
   @IsUUID('4')
-  blockId!: string
+  blockId?: string | null
 
   @Transform(trim)
   @IsIpv4Cidr()
@@ -21,5 +22,5 @@ export class CreateLabDto {
 
   @IsOptional()
   @IsEnum(LabStatus)
-  status?: LabStatus
+  status?: LabStatus | null
 }

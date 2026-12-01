@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, UseGuards } from '@nestjs/common'
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, UseGuards } from '@nestjs/common'
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger'
 import { CurrentUser } from '../../common/auth/current-user.decorator'
 import { RequestId } from '../../common/http/request-id.decorator'
@@ -18,6 +18,13 @@ import { UsersService } from './users.service'
 @Controller('users')
 export class UsersController {
   constructor(private readonly usersService: UsersService) {}
+
+  @Roles(UserRole.ADMIN)
+  @Delete(':id')
+  @HttpCode(204)
+  remove(@Param('id', new ParseUUIDPipe({ version: '4' })) id: string, @CurrentUser() user: AuthenticatedUser, @RequestId() requestId: string): Promise<void> {
+    return this.usersService.remove(id, user, requestId)
+  }
 
   @Roles(UserRole.ADMIN)
   @Get()

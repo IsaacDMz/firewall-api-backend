@@ -21,13 +21,13 @@ describe('AuthService', () => {
   let service: AuthService
   let usersService: jest.Mocked<Pick<UsersService, 'createPendingProfessor' | 'findByEmail' | 'findById'>>
   let refreshSessionsRepository: {
-    create: jest.Mock
-    findOne: jest.Mock
-    findOneBy: jest.Mock
-    save: jest.Mock
-    update: jest.Mock
+    create: jest.Mock<(...args: unknown[]) => unknown>
+    findOne: jest.Mock<(...args: unknown[]) => Promise<unknown>>
+    findOneBy: jest.Mock<(...args: unknown[]) => Promise<unknown>>
+    save: jest.Mock<(...args: unknown[]) => Promise<unknown>>
+    update: jest.Mock<(...args: unknown[]) => Promise<unknown>>
   }
-  let jwtService: { decode: jest.Mock; signAsync: jest.Mock; verifyAsync: jest.Mock }
+  let jwtService: { decode: jest.Mock<() => { exp: number }>; signAsync: jest.Mock<(payload: { type: string }) => Promise<string>>; verifyAsync: jest.Mock<() => Promise<unknown>> }
 
   beforeEach(() => {
     usersService = {
@@ -44,7 +44,7 @@ describe('AuthService', () => {
     }
     jwtService = {
       decode: jest.fn(() => ({ exp: Math.floor(Date.now() / 1000) + 3600 })),
-      signAsync: jest.fn(async (payload) => (payload.type === 'refresh' ? 'refresh-token' : 'access-token')),
+      signAsync: jest.fn(async (payload: { type: string }) => (payload.type === 'refresh' ? 'refresh-token' : 'access-token')),
       verifyAsync: jest.fn(),
     }
     service = new AuthService(

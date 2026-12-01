@@ -19,7 +19,7 @@ export class BlocksService {
 
   async create(data: CreateBlockDto, user: AuthenticatedUser, requestId: string): Promise<BlockResponse> {
     try {
-      const block = await this.blocksRepository.save(this.blocksRepository.create(data))
+      const block = await this.blocksRepository.save(this.blocksRepository.create({ name: data.name, updatedBy: user.id }))
       await this.auditService.record({ actor: user, action: 'BLOCK_CREATED', resourceType: 'BLOCK', resourceId: block.id, requestId, details: { name: block.name } })
       return this.toResponse(block)
     } catch (error) {
@@ -37,28 +37,42 @@ export class BlocksService {
   }
 
   async update(id: string, data: UpdateBlockDto, user: AuthenticatedUser, requestId: string): Promise<BlockResponse> {
-    const block = await this.getById(id)
-    const previousName = block.name
-    block.name = data.name
+    return this.blocksRepository.manager.transaction(async (manager) => {
+      const blocks = manager.getRepository(Block)
+      const block = await blocks.findOne({ where: { id }, lock: { mode: 'pessimistic_write' } })
+      if (!block) throw new NotFoundException({ message: 'Block not found', code: 'BLOCK_NOT_FOUND' })
+      const previousName = block.name
+      block.name = data.name
+      block.updatedBy = user.id
 
-    try {
-      const updated = await this.blocksRepository.save(block)
-      await this.auditService.record({ actor: user, action: 'BLOCK_UPDATED', resourceType: 'BLOCK', resourceId: id, requestId, details: { before: { name: previousName }, after: { name: updated.name } } })
-      return this.toResponse(updated)
-    } catch (error) {
-      this.handleUniqueViolation(error)
-    }
+      try {
+        const updated = await blocks.save(block)
+        await this.auditService.recordInTransaction(manager, {
+          actor: user,
+          action: 'BLOCK_UPDATED',
+          resourceType: 'BLOCK',
+          resourceId: id,
+          requestId,
+          details: { before: { name: previousName }, after: { name: updated.name } },
+        })
+        return this.toResponse(updated)
+      } catch (error) {
+        this.handleUniqueViolation(error)
+      }
+    })
   }
 
   async remove(id: string, user: AuthenticatedUser, requestId: string): Promise<void> {
-    const block = await this.getById(id)
-
-    if (await this.labsRepository.exists({ where: { blockId: id } })) {
-      throw new ConflictException({ message: 'Block is in use by one or more labs', code: 'BLOCK_IN_USE' })
-    }
-
-    await this.blocksRepository.remove(block)
-    await this.auditService.record({ actor: user, action: 'BLOCK_DELETED', resourceType: 'BLOCK', resourceId: id, requestId, details: { name: block.name } })
+    await this.blocksRepository.manager.transaction(async (manager) => {
+      const blocks = manager.getRepository(Block)
+      const block = await blocks.findOne({ where: { id }, lock: { mode: 'pessimistic_write' } })
+      if (!block) throw new NotFoundException({ message: 'Block not found', code: 'BLOCK_NOT_FOUND' })
+      if (await manager.getRepository(Lab).exists({ where: { blockId: id } })) {
+        throw new ConflictException({ message: 'Block is in use by one or more labs', code: 'BLOCK_IN_USE' })
+      }
+      await blocks.save({ ...block, deletedAt: new Date(), deletedBy: user.id, updatedBy: user.id })
+      await this.auditService.recordInTransaction(manager, { actor: user, action: 'BLOCK_DELETED', resourceType: 'BLOCK', resourceId: id, requestId, details: { name: block.name } })
+    })
   }
 
   private async getById(id: string): Promise<Block> {

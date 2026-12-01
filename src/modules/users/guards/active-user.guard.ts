@@ -26,6 +26,7 @@ export class ActiveUserGuard implements CanActivate {
       throw new ForbiddenException({ message: 'Account is inactive', code: 'ACCOUNT_INACTIVE' })
     }
 
+    request.user = { id: user.id, username: user.username, role: user.role }
     return true
   }
 }

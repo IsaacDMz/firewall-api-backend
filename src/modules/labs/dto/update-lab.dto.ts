@@ -13,9 +13,9 @@ export class UpdateLabDto {
   @MaxLength(120)
   name?: string
 
-  @ValidateIf(whenProvided)
+  @ValidateIf((_object, value) => value !== undefined && value !== null)
   @IsUUID('4')
-  blockId?: string
+  blockId?: string | null
 
   @Transform(trim)
   @ValidateIf(whenProvided)

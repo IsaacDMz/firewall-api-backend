@@ -3,14 +3,16 @@ import { UserRole } from '../../database/entities/user.entity'
 import { UsersService } from './users.service'
 
 const actor = { id: '0aabce83-c7eb-4df6-a509-5722fc599339', username: 'admin', role: UserRole.ADMIN }
-const auditService = { record: jest.fn(async () => undefined) }
+const auditService = { record: jest.fn(async () => undefined), recordInTransaction: jest.fn(async () => undefined) }
 
 describe('UsersService', () => {
   it('creates every public registration as an inactive professor', async () => {
     const repository = {
       create: jest.fn((data) => data),
-      save: jest.fn(async (data) => ({ id: 'user-id', ...data })),
+      save: jest.fn(async (data: object) => ({ id: 'user-id', ...data })),
     }
+    const transactionRepository = { ...repository, findOne: 'findOneBy' in repository ? repository.findOneBy : undefined }
+    Object.assign(repository, { manager: { transaction: async (work: (manager: unknown) => Promise<unknown>) => work({ getRepository: () => transactionRepository }) } })
     const service = new UsersService(repository as never, auditService as never)
 
     const user = await service.createPendingProfessor({
@@ -33,8 +35,10 @@ describe('UsersService', () => {
     const user = { id: 'faabce83-c7eb-4df6-a509-5722fc599339', username: 'professor', role: UserRole.PROFESSOR }
     const repository = {
       findOneBy: jest.fn(async () => user),
-      save: jest.fn(async (data) => data),
+      save: jest.fn(async (data: object) => data),
     }
+    const transactionRepository = { ...repository, findOne: 'findOneBy' in repository ? repository.findOneBy : undefined }
+    Object.assign(repository, { manager: { transaction: async (work: (manager: unknown) => Promise<unknown>) => work({ getRepository: () => transactionRepository }) } })
     const service = new UsersService(repository as never, auditService as never)
 
     await expect(service.promoteToAdmin(user.id, actor, '1aabce83-c7eb-4df6-a509-5722fc599339')).resolves.toMatchObject({ role: UserRole.ADMIN })
@@ -43,6 +47,8 @@ describe('UsersService', () => {
 
   it('fails with USER_NOT_FOUND when promoting an unknown user', async () => {
     const repository = { findOneBy: jest.fn(async () => null) }
+    const transactionRepository = { ...repository, findOne: 'findOneBy' in repository ? repository.findOneBy : undefined }
+    Object.assign(repository, { manager: { transaction: async (work: (manager: unknown) => Promise<unknown>) => work({ getRepository: () => transactionRepository }) } })
     const service = new UsersService(repository as never, auditService as never)
 
     await expect(service.promoteToAdmin('faabce83-c7eb-4df6-a509-5722fc599339', actor, '1aabce83-c7eb-4df6-a509-5722fc599339')).rejects.toMatchObject({
@@ -53,6 +59,8 @@ describe('UsersService', () => {
   it('lists users ordered by username', async () => {
     const users = [{ username: 'ana' }, { username: 'bruno' }]
     const repository = { find: jest.fn(async () => users) }
+    const transactionRepository = { ...repository, findOne: 'findOneBy' in repository ? repository.findOneBy : undefined }
+    Object.assign(repository, { manager: { transaction: async (work: (manager: unknown) => Promise<unknown>) => work({ getRepository: () => transactionRepository }) } })
     const service = new UsersService(repository as never, auditService as never)
 
     await expect(service.findAll()).resolves.toEqual(users)
@@ -63,8 +71,10 @@ describe('UsersService', () => {
     const user = { id: 'faabce83-c7eb-4df6-a509-5722fc599339', username: 'professor', role: UserRole.PROFESSOR, isActive: false }
     const repository = {
       findOneBy: jest.fn(async () => user),
-      save: jest.fn(async (data) => data),
+      save: jest.fn(async (data: object) => data),
     }
+    const transactionRepository = { ...repository, findOne: 'findOneBy' in repository ? repository.findOneBy : undefined }
+    Object.assign(repository, { manager: { transaction: async (work: (manager: unknown) => Promise<unknown>) => work({ getRepository: () => transactionRepository }) } })
     const service = new UsersService(repository as never, auditService as never)
 
     await expect(service.setActivation(user.id, true, actor, '1aabce83-c7eb-4df6-a509-5722fc599339')).resolves.toMatchObject({ isActive: true, role: UserRole.PROFESSOR })
@@ -75,8 +85,10 @@ describe('UsersService', () => {
     const user = { id: 'faabce83-c7eb-4df6-a509-5722fc599339', username: 'admin2', role: UserRole.ADMIN, isActive: true }
     const repository = {
       findOneBy: jest.fn(async () => user),
-      save: jest.fn(async (data) => data),
+      save: jest.fn(async (data: object) => data),
     }
+    const transactionRepository = { ...repository, findOne: 'findOneBy' in repository ? repository.findOneBy : undefined }
+    Object.assign(repository, { manager: { transaction: async (work: (manager: unknown) => Promise<unknown>) => work({ getRepository: () => transactionRepository }) } })
     const service = new UsersService(repository as never, auditService as never)
 
     await expect(service.setActivation(user.id, false, actor, '1aabce83-c7eb-4df6-a509-5722fc599339')).resolves.toMatchObject({ isActive: false, role: UserRole.ADMIN })
@@ -85,6 +97,8 @@ describe('UsersService', () => {
 
   it('fails with USER_NOT_FOUND when updating an unknown user activation', async () => {
     const repository = { findOneBy: jest.fn(async () => null) }
+    const transactionRepository = { ...repository, findOne: 'findOneBy' in repository ? repository.findOneBy : undefined }
+    Object.assign(repository, { manager: { transaction: async (work: (manager: unknown) => Promise<unknown>) => work({ getRepository: () => transactionRepository }) } })
     const service = new UsersService(repository as never, auditService as never)
 
     await expect(service.setActivation('faabce83-c7eb-4df6-a509-5722fc599339', true, actor, '1aabce83-c7eb-4df6-a509-5722fc599339')).rejects.toMatchObject({
@@ -94,6 +108,8 @@ describe('UsersService', () => {
 
   it('does not allow a user to deactivate their own account', async () => {
     const repository = { findOneBy: jest.fn(), save: jest.fn() }
+    const transactionRepository = { ...repository, findOne: 'findOneBy' in repository ? repository.findOneBy : undefined }
+    Object.assign(repository, { manager: { transaction: async (work: (manager: unknown) => Promise<unknown>) => work({ getRepository: () => transactionRepository }) } })
     const service = new UsersService(repository as never, auditService as never)
     const userId = 'faabce83-c7eb-4df6-a509-5722fc599339'
 

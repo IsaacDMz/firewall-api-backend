@@ -5,6 +5,7 @@ import { History } from './entities/history.entity'
 import { AuditLog } from './entities/audit-log.entity'
 import { Lab } from './entities/lab.entity'
 import { RefreshSession } from './entities/refresh-session.entity'
+import { LabTeacherAssignment } from './entities/lab-teacher-assignment.entity'
 import { User } from './entities/user.entity'
 
 export default new DataSource({
@@ -14,7 +15,7 @@ export default new DataSource({
   username: process.env.DATABASE_USERNAME ?? 'postgres',
   password: process.env.DATABASE_PASSWORD,
   database: process.env.DATABASE_NAME ?? 'lab_guard',
-  entities: [User, Block, Lab, History, RefreshSession, AuditLog],
+  entities: [User, Block, Lab, History, RefreshSession, AuditLog, LabTeacherAssignment],
   migrations: [`${__dirname}/migrations/*{.ts,.js}`],
   synchronize: false,
 })

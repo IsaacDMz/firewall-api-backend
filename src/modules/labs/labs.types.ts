@@ -22,7 +22,7 @@ export type LabResponse = {
   block: {
     id: string
     name: string
-  }
+  } | null
   subnet: string
   status: LabStatus
 }

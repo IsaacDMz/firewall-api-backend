@@ -1,3 +1,4 @@
+import { UserRole } from '../../database/entities/user.entity'
 import { jest } from '@jest/globals'
 import { BadGatewayException } from '@nestjs/common'
 import { EntityManager } from 'typeorm'
@@ -7,7 +8,7 @@ import { Lab, LabStatus } from '../../database/entities/lab.entity'
 import { FirewallObservation } from '../firewall/firewall.types'
 import { LabsService } from './labs.service'
 
-const block = { id: 'faabce83-c7eb-4df6-a509-5722fc599339', name: 'Bloco A' }
+const block = { id: 'faabce83-c7eb-4df6-a509-5722fc599339', name: 'Bloco A', createdAt: new Date(), updatedAt: new Date() }
 const lab: Lab = {
   id: 1,
   name: 'Lab 1',
@@ -21,10 +22,12 @@ const lab: Lab = {
 
 function noConflictQuery() {
   const query = {
+    withDeleted: jest.fn(),
     where: jest.fn(),
     andWhere: jest.fn(),
-    getOne: jest.fn(async () => null),
+    getOne: jest.fn(async (): Promise<Lab | null> => null),
   }
+  query.withDeleted.mockReturnValue(query)
   query.where.mockReturnValue(query)
   query.andWhere.mockReturnValue(query)
   return query
@@ -37,7 +40,7 @@ function createService(options: { conflict?: Lab | null; blockFailure?: Error; u
     findOneBy: jest.fn(async () => lab as Lab | null),
     findOne: jest.fn(async () => lab as Lab | null),
     findOneOrFail: jest.fn(async () => lab),
-    save: jest.fn(async (value) => ({ ...lab, ...value })),
+    save: jest.fn(async (value: Partial<Lab>) => ({ ...lab, ...value })),
     createQueryBuilder: jest.fn(() => query),
   }
   const blocksRepository = { findOneBy: jest.fn(async () => block) }
@@ -58,7 +61,7 @@ function createService(options: { conflict?: Lab | null; blockFailure?: Error; u
   return { service, labsRepository, firewallService, auditService, dataSource, manager, blocksRepository, historyService }
 }
 
-const actor = { id: '0aabce83-c7eb-4df6-a509-5722fc599339', username: 'admin', role: 'ADMIN' as const }
+const actor = { id: '0aabce83-c7eb-4df6-a509-5722fc599339', username: 'admin', role: UserRole.ADMIN }
 const requestId = '1aabce83-c7eb-4df6-a509-5722fc599339'
 
 describe('LabsService', () => {
@@ -69,7 +72,7 @@ describe('LabsService', () => {
     const { service, labsRepository, firewallService, auditService, historyService, manager } = createService()
     labsRepository.findOne.mockResolvedValue({ ...lab, status: before })
 
-    await expect(service.updateStatus(lab.id, { status: after }, actor, requestId)).resolves.toMatchObject({ status: after, block })
+    await expect(service.updateStatus(lab.id, { status: after }, actor, requestId)).resolves.toMatchObject({ status: after, block: { id: block.id, name: block.name } })
 
     expect(firewallService[method]).toHaveBeenCalledWith(lab.subnet, lab.id)
     expect(firewallService[method].mock.invocationCallOrder[0]).toBeLessThan(labsRepository.save.mock.invocationCallOrder[0])
@@ -108,7 +111,7 @@ describe('LabsService', () => {
     firewallService.observeSubnet.mockResolvedValue({ status: firewallStatus, error: null })
     const before = Date.now()
 
-    const result = await service.checkFirewallStatus(lab.id)
+    const result = await service.checkFirewallStatus(lab.id, actor)
 
     expect(result).toEqual({ labId: lab.id, subnet: lab.subnet, databaseStatus, firewallStatus, isSynchronized, checkedAt: expect.any(String), error: null })
     expect(Date.parse(result.checkedAt)).toBeGreaterThanOrEqual(before)
@@ -125,7 +128,7 @@ describe('LabsService', () => {
     const error = { message: 'Firewall connection failed', code: 'FIREWALL_CONNECTION_FAILED' }
     firewallService.observeSubnet.mockResolvedValue({ status: 'desconhecido', error })
 
-    await expect(service.checkFirewallStatus(lab.id)).resolves.toMatchObject({ databaseStatus: lab.status, firewallStatus: 'desconhecido', isSynchronized: null, error })
+    await expect(service.checkFirewallStatus(lab.id, actor)).resolves.toMatchObject({ databaseStatus: lab.status, firewallStatus: 'desconhecido', isSynchronized: null, error })
     expect(labsRepository.save).not.toHaveBeenCalled()
     expect(firewallService.blockInternet).not.toHaveBeenCalled()
     expect(firewallService.unblockInternet).not.toHaveBeenCalled()
@@ -135,7 +138,7 @@ describe('LabsService', () => {
     const { service, labsRepository, firewallService } = createService()
     labsRepository.findOneBy.mockResolvedValue(null)
 
-    await expect(service.checkFirewallStatus(999)).rejects.toMatchObject({ status: 404, response: { message: 'Lab not found', code: 'LAB_NOT_FOUND' } })
+    await expect(service.checkFirewallStatus(999, actor)).rejects.toMatchObject({ status: 404, response: { message: 'Lab not found', code: 'LAB_NOT_FOUND' } })
     expect(firewallService.observeSubnet).not.toHaveBeenCalled()
   })
 

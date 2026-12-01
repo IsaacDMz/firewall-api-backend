@@ -1,0 +1,76 @@
+{
+  "success": true,
+  "numPassedTests": 190,
+  "numFailedTests": 0,
+  "numPendingTests": 0,
+  "numPassedTestSuites": 13,
+  "numFailedTestSuites": 0,
+  "numPendingTestSuites": 0,
+  "suites": [
+    {
+      "file": "src/modules/labs/labs-concurrency.integration.spec.ts",
+      "status": "passed",
+      "tests": 2
+    },
+    {
+      "file": "src/integration/administrative-lifecycle.integration.spec.ts",
+      "status": "passed",
+      "tests": 39
+    },
+    {
+      "file": "src/modules/auth/auth.service.spec.ts",
+      "status": "passed",
+      "tests": 7
+    },
+    {
+      "file": "src/modules/auth/auth.controller.spec.ts",
+      "status": "passed",
+      "tests": 2
+    },
+    {
+      "file": "src/modules/labs/labs.controller.spec.ts",
+      "status": "passed",
+      "tests": 18
+    },
+    {
+      "file": "src/modules/labs/labs-reconcile.controller.spec.ts",
+      "status": "passed",
+      "tests": 16
+    },
+    {
+      "file": "src/modules/labs/labs.service.spec.ts",
+      "status": "passed",
+      "tests": 31
+    },
+    {
+      "file": "src/modules/users/users.service.spec.ts",
+      "status": "passed",
+      "tests": 8
+    },
+    {
+      "file": "src/modules/labs/validators/is-canonical-ipv4-cidr.validator.spec.ts",
+      "status": "passed",
+      "tests": 23
+    },
+    {
+      "file": "src/modules/blocks/blocks.service.spec.ts",
+      "status": "passed",
+      "tests": 3
+    },
+    {
+      "file": "src/modules/history/history.service.spec.ts",
+      "status": "passed",
+      "tests": 3
+    },
+    {
+      "file": "src/modules/firewall/firewall.service.spec.ts",
+      "status": "passed",
+      "tests": 16
+    },
+    {
+      "file": "src/modules/firewall/firewall-status.spec.ts",
+      "status": "passed",
+      "tests": 22
+    }
+  ]
+}

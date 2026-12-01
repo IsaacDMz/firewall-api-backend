@@ -3,6 +3,7 @@ import { ConfigModule } from '@nestjs/config'
 import { ThrottlerModule } from '@nestjs/throttler'
 import { TypeOrmModule } from '@nestjs/typeorm'
 import { ConfigService } from '@nestjs/config'
+import { LabTeacherAssignmentsModule } from './modules/lab-teacher-assignments/lab-teacher-assignments.module'
 import { AuthModule } from './modules/auth/auth.module'
 import { BlocksModule } from './modules/blocks/blocks.module'
 import { LabsModule } from './modules/labs/labs.module'
@@ -14,6 +15,7 @@ import { AuditLog } from './database/entities/audit-log.entity'
 import { Block } from './database/entities/block.entity'
 import { Lab } from './database/entities/lab.entity'
 import { RefreshSession } from './database/entities/refresh-session.entity'
+import { LabTeacherAssignment } from './database/entities/lab-teacher-assignment.entity'
 import { User } from './database/entities/user.entity'
 import appConfig from './config/app.config'
 import databaseConfig from './config/database.config'
@@ -37,7 +39,7 @@ import { AuditModule } from './modules/audit/audit.module'
         username: config.getOrThrow<string>('database.username'),
         password: config.getOrThrow<string>('database.password'),
         database: config.getOrThrow<string>('database.name'),
-        entities: [User, Block, Lab, History, RefreshSession, AuditLog],
+        entities: [User, Block, Lab, History, RefreshSession, AuditLog, LabTeacherAssignment],
         synchronize: false,
       }),
     }),
@@ -50,6 +52,7 @@ import { AuditModule } from './modules/audit/audit.module'
     AuthModule,
     BlocksModule,
     LabsModule,
+    LabTeacherAssignmentsModule,
     HistoryModule,
     AuditModule,
   ],

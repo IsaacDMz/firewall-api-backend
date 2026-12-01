@@ -9,7 +9,7 @@ const lab = { id: 1, name: 'Lab de Redes' } as Pick<Lab, 'id' | 'name'>
 
 describe('HistoryService', () => {
   let service: HistoryService
-  let historiesRepository: { create: jest.Mock; find: jest.Mock; save: jest.Mock }
+  let historiesRepository: { create: jest.Mock; find: jest.Mock<() => Promise<History[]>>; save: jest.Mock }
   let transactionRepository: { create: jest.Mock; save: jest.Mock }
   let manager: { getRepository: jest.Mock }
 

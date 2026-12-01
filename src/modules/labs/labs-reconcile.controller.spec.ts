@@ -19,12 +19,12 @@ const blockedRules = `${emptyRules}-A LAB_GUARD -s 10.1.0.0/24 -o eth0 -m commen
 describe('POST /api/labs/:id/firewall-reconcile', () => {
   let app: INestApplication
   const lab = { id: 1, subnet: '10.1.0.0/24', status: LabStatus.BLOQUEADO }
-  const repository = { findOne: jest.fn(async () => lab as typeof lab | null), save: jest.fn() }
+  const repository = { exists: jest.fn(async () => true), findOne: jest.fn(async () => lab as typeof lab | null), save: jest.fn() }
   const manager = { getRepository: jest.fn(() => repository) }
   const dataSource = { transaction: jest.fn(async (work: (manager: EntityManager) => Promise<unknown>) => work(manager as never)) }
-  const runner = { run: jest.fn(async () => ({ stdout: blockedRules, stderr: '' })) }
+  const runner = { run: jest.fn<(command: string) => Promise<{ stdout: string; stderr: string }>>(async () => ({ stdout: blockedRules, stderr: '' })) }
   const audit = { record: jest.fn(async () => undefined) }
-  const users = { findById: jest.fn(async () => ({ isActive: true })) }
+  const users = { findById: jest.fn(async (id: string) => ({ id, username: 'user', isActive: true, role: id.toUpperCase() })) }
 
   beforeAll(async () => {
     const firewall = new FirewallService(runner, { getOrThrow: () => 'eth0' } as never)
@@ -34,7 +34,7 @@ describe('POST /api/labs/:id/firewall-reconcile', () => {
       providers: [
         { provide: LabsService, useValue: service },
         { provide: UsersService, useValue: users },
-        { provide: JwtService, useValue: { verifyAsync: jest.fn(async (token: string) => ({ sub: 'user-id', username: 'user', role: token.toUpperCase(), type: 'access' })) } },
+        { provide: JwtService, useValue: { verifyAsync: jest.fn(async (token: string) => ({ sub: token, username: 'user', role: token.toUpperCase(), type: 'access' })) } },
       ],
     }).compile()
     app = module.createNestApplication()
@@ -48,7 +48,7 @@ describe('POST /api/labs/:id/firewall-reconcile', () => {
     jest.clearAllMocks()
     repository.findOne.mockResolvedValue(lab)
     runner.run.mockResolvedValue({ stdout: blockedRules, stderr: '' })
-    users.findById.mockResolvedValue({ isActive: true })
+    users.findById.mockImplementation(async (id: string) => ({ id, username: 'user', isActive: true, role: id.toUpperCase() }))
   })
 
   afterAll(async () => {
@@ -176,7 +176,7 @@ describe('POST /api/labs/:id/firewall-reconcile', () => {
   })
 
   it('rejects an inactive user', async () => {
-    users.findById.mockResolvedValue({ isActive: false })
+    users.findById.mockResolvedValue({ id: 'professor', username: 'user', role: 'PROFESSOR', isActive: false })
     await request(app.getHttpServer()).post('/api/labs/1/firewall-reconcile').auth('professor', { type: 'bearer' }).expect(403).expect({ message: 'Account is inactive', code: 'ACCOUNT_INACTIVE' })
     expect(runner.run).not.toHaveBeenCalled()
   })

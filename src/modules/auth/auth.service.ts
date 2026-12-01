@@ -57,7 +57,7 @@ export class AuthService {
     const user = await this.usersService.findByEmail(data.email)
     const isValidPassword = user ? await this.verifyPassword(user.passwordHash, data.password) : false
 
-    if (!user || !isValidPassword) {
+    if (!user || user.deletedAt || !isValidPassword) {
       throw this.invalidCredentials()
     }
 
@@ -80,6 +80,11 @@ export class AuthService {
     }
 
     if (!(await this.verifyPassword(session.tokenHash, refreshToken))) {
+      throw this.invalidRefreshToken()
+    }
+
+    if (!session.user || session.user.deletedAt) {
+      await this.revoke(session)
       throw this.invalidRefreshToken()
     }
 

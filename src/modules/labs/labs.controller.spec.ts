@@ -33,10 +33,17 @@ describe('LabsController listing', () => {
     findOneBy: jest.fn(async ({ id }: { id: number }) => (labs.find((lab) => lab.id === id) as Lab | undefined) ?? null),
   }
   const firewallService = { observeSubnet: jest.fn(async (): Promise<FirewallObservation> => ({ status: 'bloqueado', error: null })) }
-  const usersService = { findById: jest.fn(async () => ({ isActive: true })) }
+  const usersService = { findById: jest.fn(async () => ({ id: 'user-id', username: 'professor', role: UserRole.PROFESSOR, isActive: true })) }
 
   beforeAll(async () => {
-    const service = new LabsService(labsRepository as never, {} as never, {} as never, firewallService as never, {} as never, {} as never)
+    const service = new LabsService(
+      labsRepository as never,
+      {} as never,
+      { manager: { getRepository: () => ({ exists: async () => true }) } } as never,
+      firewallService as never,
+      {} as never,
+      {} as never,
+    )
     const module = await Test.createTestingModule({
       controllers: [LabsController],
       providers: [
@@ -54,7 +61,7 @@ describe('LabsController listing', () => {
 
   beforeEach(() => {
     jest.clearAllMocks()
-    usersService.findById.mockResolvedValue({ isActive: true })
+    usersService.findById.mockResolvedValue({ id: 'user-id', username: 'professor', role: UserRole.PROFESSOR, isActive: true })
     firewallService.observeSubnet.mockResolvedValue({ status: 'bloqueado', error: null })
     labsRepository.find.mockImplementation(async (options) => {
       const where = options?.where as { blockId?: string } | undefined
@@ -95,7 +102,7 @@ describe('LabsController listing', () => {
   })
 
   it('rejects inactive users when filtering by block', async () => {
-    usersService.findById.mockResolvedValue({ isActive: false })
+    usersService.findById.mockResolvedValue({ id: 'user-id', username: 'professor', role: UserRole.PROFESSOR, isActive: false })
 
     await request(app.getHttpServer()).get(`/api/labs?blockId=${blockA.id}`).auth('test-token', { type: 'bearer' }).expect(403).expect({ message: 'Account is inactive', code: 'ACCOUNT_INACTIVE' })
 
@@ -153,7 +160,7 @@ describe('LabsController listing', () => {
   })
 
   it('rejects inactive users for consistency checks', async () => {
-    usersService.findById.mockResolvedValue({ isActive: false })
+    usersService.findById.mockResolvedValue({ id: 'user-id', username: 'professor', role: UserRole.PROFESSOR, isActive: false })
     await request(app.getHttpServer()).get('/api/labs/1/firewall-status').auth('test-token', { type: 'bearer' }).expect(403).expect({ message: 'Account is inactive', code: 'ACCOUNT_INACTIVE' })
     expect(firewallService.observeSubnet).not.toHaveBeenCalled()
   })

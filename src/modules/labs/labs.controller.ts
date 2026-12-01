@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Query, UseGuards } from '@nestjs/common'
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseIntPipe, Patch, Post, Query, UseGuards } from '@nestjs/common'
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger'
 import { CurrentUser } from '../../common/auth/current-user.decorator'
 import { RequestId } from '../../common/http/request-id.decorator'
@@ -32,8 +32,8 @@ export class LabsController {
   @Roles(UserRole.PROFESSOR, UserRole.ADMIN)
   @Get(':id/firewall-status')
   @ApiOperation({ summary: 'Check lab firewall consistency without changing database status or firewall rules' })
-  checkFirewallStatus(@Param('id', ParseIntPipe) id: number): Promise<LabFirewallStatusResponse> {
-    return this.labsService.checkFirewallStatus(id)
+  checkFirewallStatus(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: AuthenticatedUser): Promise<LabFirewallStatusResponse> {
+    return this.labsService.checkFirewallStatus(id, user)
   }
 
   @Roles(UserRole.PROFESSOR, UserRole.ADMIN)
@@ -47,6 +47,13 @@ export class LabsController {
     @RequestId() requestId: string,
   ): Promise<LabFirewallReconcileResponse> {
     return this.labsService.reconcileFirewall(id, user, requestId)
+  }
+
+  @Roles(UserRole.ADMIN)
+  @Delete(':id')
+  @HttpCode(204)
+  remove(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: AuthenticatedUser, @RequestId() requestId: string): Promise<void> {
+    return this.labsService.remove(id, user, requestId)
   }
 
   @Roles(UserRole.ADMIN)
