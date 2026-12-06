@@ -47,11 +47,12 @@ export class FirewallService {
   }
 
   private async execute(operation: FirewallOperation, subnet: string, labId: number): Promise<void> {
-    if (!validateIpv4Cidr(subnet).valid || !Number.isSafeInteger(labId) || labId < 1) {
+    if (!validateIpv4Cidr(subnet).valid || !Number.isSafeInteger(labId) || labId < 1 || labId > 2147483647 || !['block', 'unblock'].includes(operation)) {
       throw new BadGatewayException({ message: 'Firewall request is invalid', code: 'FIREWALL_COMMAND_FAILED' })
     }
 
     const wanInterface = this.configService.getOrThrow<string>('firewall.wanInterface')
+    if (wanInterface !== 'eth0') throw new BadGatewayException({ message: 'Firewall request is invalid', code: 'FIREWALL_COMMAND_FAILED' })
     const command = `/usr/bin/sudo -n /usr/local/sbin/labguard-firewall ${operation} ${subnet} ${labId} ${wanInterface}`
 
     try {

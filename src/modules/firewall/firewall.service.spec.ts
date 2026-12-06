@@ -45,6 +45,21 @@ describe('FirewallService', () => {
     expect(commandRunner.run).toHaveBeenCalledWith('/usr/bin/sudo -n /usr/local/sbin/labguard-firewall block 192.168.10.37/24 12 eth0')
   })
 
+  it.each([
+    ['10.5.0.0/24; touch /tmp/injected', 5], ['999.5.0.0/24', 5],
+    ['10.5.0.0/33', 5], ['10.5.0.0/24', 0], ['10.5.0.0/24', 2147483648],
+    ['10.5.0.0/24', '5;id'],
+  ])('rejects invalid SSH command arguments %j %j', async (subnet, id) => {
+    await expect(service.blockInternet(subnet as string, id as number)).rejects.toMatchObject({ status: 502 })
+    expect(commandRunner.run).not.toHaveBeenCalled()
+  })
+
+  it('rejects an injected WAN configuration before building the remote command', async () => {
+    service = new FirewallService(commandRunner, { getOrThrow: () => 'eth0;id' } as never)
+    await expect(service.blockInternet('10.5.0.0/24', 5)).rejects.toMatchObject({ status: 502 })
+    expect(commandRunner.run).not.toHaveBeenCalled()
+  })
+
   it('reads existing rules using only the fixed status command', async () => {
     commandRunner.run.mockResolvedValue({
       stdout: '-P FORWARD ACCEPT\n-A FORWARD -j LAB_GUARD\n-N LAB_GUARD\n-A LAB_GUARD -s 10.1.0.0/24 -o eth0 -m comment --comment "labguard:12" -j REJECT --reject-with icmp-port-unreachable\n',

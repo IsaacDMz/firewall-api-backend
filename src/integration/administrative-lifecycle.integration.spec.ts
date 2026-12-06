@@ -23,6 +23,7 @@ import { PreserveLabSubnetHostAddress20261026031500 } from '../database/migratio
 import { AdministrativeLifecycleAndLabAssignments20261130120000 } from '../database/migrations/20261130120000-administrative-lifecycle-and-lab-assignments'
 import { AuthModule } from '../modules/auth/auth.module'
 import { BlocksModule } from '../modules/blocks/blocks.module'
+import { LabsService } from '../modules/labs/labs.service'
 import { LabsModule } from '../modules/labs/labs.module'
 import { HistoryModule } from '../modules/history/history.module'
 import { LabTeacherAssignmentsModule } from '../modules/lab-teacher-assignments/lab-teacher-assignments.module'
@@ -151,6 +152,32 @@ isolated('Administrative lifecycle with isolated PostgreSQL and real HTTP guards
       await db.query(`DROP SCHEMA "${schema}" CASCADE`)
       await app.close()
     }
+  })
+
+  it('denies the internal route over the public HTTP listener, including user JWTs', async () => {
+    await api().get(`/api/internal/firewall/labs/${lab.id}`).expect(401)
+    await api().get(`/api/internal/firewall/labs/${lab.id}`).auth(adminToken, { type: 'bearer' }).expect(401)
+  })
+  it('reads the committed PostgreSQL association without waiting on the SSH caller row lock', async () => {
+    const runner = db.createQueryRunner()
+    await runner.connect()
+    await runner.startTransaction()
+    try {
+      await runner.manager.getRepository(Lab).findOne({ where: { id: lab.id }, lock: { mode: 'pessimistic_write' } })
+      await expect(app.get(LabsService).findFirewallAuthorization(String(lab.id))).resolves.toEqual({ id: lab.id, subnet: lab.subnet, authorized: true })
+    } finally {
+      await runner.rollbackTransaction()
+      await runner.release()
+    }
+  })
+  it('commits a new blocked lab before its independent firewall authorization query', async () => {
+    firewall.observeSubnet.mockResolvedValueOnce({ status: 'liberado', error: null }).mockResolvedValueOnce({ status: 'bloqueado', error: null })
+    firewall.blockInternet.mockImplementationOnce(async () => {
+      const stored = await db.getRepository(Lab).findOneByOrFail({ name: `dynamic-${suffix}` })
+      await expect(app.get(LabsService).findFirewallAuthorization(String(stored.id))).resolves.toEqual({ id: stored.id, subnet: stored.subnet, authorized: true })
+    })
+    await api().post('/api/labs').auth(adminToken, { type: 'bearer' }).send({ name: `dynamic-${suffix}`, subnet: '10.215.0.0/24' }).expect(201)
+    expect(firewall.blockInternet).toHaveBeenCalledTimes(1)
   })
 
   it('preserves the pre-migration lab, association and subnet', async () => {

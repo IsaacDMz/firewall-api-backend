@@ -60,3 +60,19 @@ O endpoint e seus campos estão documentados na [README](../README.md#verificaç
 O fluxo consulta `status`; se houver divergência conhecida, executa uma única alteração para aquele subnet, interface e comentário `labguard:<id>`, seguida de uma nova consulta `status`. Se o bloqueio observado vier de uma regra mais ampla, de outro ID ou de outra configuração que o executor não possa remover, a verificação final continua divergente e a API solicita intervenção, preservando essas regras.
 
 Uma falha ou estado ambíguo na leitura inicial impede alterações. Falhas após o envio do comando não são tratadas como liberação nem como sincronização confirmada. A ação é sempre manual; detalhes do contrato e dos locks estão na [README](../README.md#reconciliação-manual-do-firewall).
+
+## Persistência do gerenciamento no GNS3
+
+No projeto experimental, o GNS3 persiste `/etc/network`, mas pode recriar o restante do contêiner a partir da imagem original. Essa imagem não contém o servidor SSH, o sudo, o usuário `labguard` ou os executores. Preservar apenas `interfaces` e o comando de inicialização não preserva essas dependências; nesse caso a API retorna `FIREWALL_CONNECTION_FAILED` e a porta 22 recusa conexão.
+
+O Router-1 recuperado mantém seus arquivos de gerenciamento em `/etc/network/labguard-management`, com acesso restrito a root. O diretório contém configuração SSH, chave pública autorizada do backend, identidade de host, gateway de comandos, sudoers, executor e pacotes locais com checksums. Não faz parte dos artefatos do backend e contém a chave privada de host do roteador.
+
+O hook existente `/etc/network/labguard-management-start.sh`, chamado após configurar eth0, executa primeiro `labguard-management/restore.sh --validate-only`. A restauração instala as dependências ausentes usando os pacotes locais, recupera usuário, arquivos e permissões e valida SSH/sudoers. O hook então continua sua inicialização existente. O modo `--validate-only` não inicia SSH nem modifica regras de firewall; a instalação também impede que o serviço seja iniciado antes da configuração restrita.
+
+Essa recuperação foi validada em um contêiner limpo da mesma imagem, sem acesso à rede. A instalação de pacotes e a restauração dos arquivos não dependem de download durante uma recriação.
+
+Se a identidade de host for perdida, confira a nova chave diretamente no console confiável do Router-1 antes de atualizar `SSH_HOST_FINGERPRINT`. Recarregue o backend após alterar o `.env`: a configuração é lida na inicialização. Não desabilite a verificação de fingerprint para contornar falhas de conexão.
+
+## Validação dinâmica de laboratórios
+
+A implementação versionada, o listener HTTPS interno, a autenticação exclusiva de serviço, os arquivos de instalação e as mudanças no ciclo de vida estão descritos em [dynamic-firewall-installation.md](dynamic-firewall-installation.md). O endpoint real é `GET /api/internal/firewall/labs/:id`, na porta de gerenciamento TLS. O cadastro inicial precisa ser confirmado antes da consulta independente do roteador; falhas posteriores ficam identificadas para reconciliação. Mudanças de sub-rede exigem liberação confirmada antes da troca da associação. Os exemplos simplificados anteriores não substituem o executor completo em `deploy/router/labguard-firewall`.

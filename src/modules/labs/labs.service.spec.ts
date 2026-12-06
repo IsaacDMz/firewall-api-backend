@@ -42,6 +42,7 @@ function createService(options: { conflict?: Lab | null; blockFailure?: Error; u
     findOneOrFail: jest.fn(async () => lab),
     save: jest.fn(async (value: Partial<Lab>) => ({ ...lab, ...value })),
     createQueryBuilder: jest.fn(() => query),
+    create: jest.fn((value: Partial<Lab>) => ({ ...lab, ...value })),
   }
   const blocksRepository = { findOneBy: jest.fn(async () => block) }
   const firewallService = {
@@ -151,14 +152,12 @@ describe('LabsService', () => {
     expect(firewallService.unblockInternet).not.toHaveBeenCalled()
   })
 
-  it('replaces firewall rules before persisting a blocked lab subnet change', async () => {
+  it('requires release before changing a blocked lab subnet, preserving its old rule', async () => {
     const { service, labsRepository, firewallService } = createService()
-
-    await service.update(lab.id, { subnet: '192.168.11.0/24' }, actor, requestId)
-
-    expect(firewallService.blockInternet).toHaveBeenCalledWith('192.168.11.0/24', lab.id)
-    expect(firewallService.unblockInternet).toHaveBeenCalledWith('192.168.10.0/24', lab.id)
-    expect(labsRepository.save).toHaveBeenCalledWith(expect.objectContaining({ subnet: '192.168.11.0/24' }))
+    await expect(service.update(lab.id, { subnet: '192.168.11.0/24' }, actor, requestId)).rejects.toMatchObject({ response: { code: 'LAB_BLOCKING_POLICY_ACTIVE' } })
+    expect(labsRepository.save).not.toHaveBeenCalled()
+    expect(firewallService.blockInternet).not.toHaveBeenCalled()
+    expect(firewallService.unblockInternet).not.toHaveBeenCalled()
   })
 
   it('rejects an overlapping subnet before changing the firewall', async () => {
@@ -169,21 +168,56 @@ describe('LabsService', () => {
     expect(firewallService.blockInternet).not.toHaveBeenCalled()
   })
 
-  it('does not persist a subnet change when blocking the new subnet fails', async () => {
-    const { service, labsRepository, firewallService } = createService({ blockFailure: new Error('firewall unavailable') })
-
-    await expect(service.update(lab.id, { subnet: '192.168.11.0/24' }, actor, requestId)).rejects.toThrow('firewall unavailable')
+  it.each(['bloqueado', 'desconhecido'] as const)('rejects a subnet change when the released lab is observed as %s', async (status) => {
+    const { service, labsRepository, firewallService } = createService()
+    labsRepository.findOne.mockResolvedValue({ ...lab, status: LabStatus.LIBERADO })
+    firewallService.observeSubnet.mockResolvedValue({ status, error: null })
+    await expect(service.update(lab.id, { subnet: '192.168.11.0/24' }, actor, requestId)).rejects.toThrow()
     expect(labsRepository.save).not.toHaveBeenCalled()
     expect(firewallService.unblockInternet).not.toHaveBeenCalled()
   })
 
-  it('compensates the new firewall rule when removing the old rule fails', async () => {
-    const { service, labsRepository, firewallService } = createService({ unblockOldFailure: new Error('old rule removal failed') })
-
-    await expect(service.update(lab.id, { subnet: '192.168.11.0/24' }, actor, requestId)).rejects.toThrow('old rule removal failed')
-    expect(labsRepository.save).not.toHaveBeenCalled()
-    expect(firewallService.unblockInternet).toHaveBeenLastCalledWith('192.168.11.0/24', lab.id)
+  it('changes a verified released subnet without leaving a rule on its old association', async () => {
+    const { service, labsRepository, firewallService } = createService()
+    labsRepository.findOne.mockResolvedValue({ ...lab, status: LabStatus.LIBERADO })
+    firewallService.observeSubnet.mockResolvedValue({ status: 'liberado', error: null })
+    await service.update(lab.id, { subnet: '192.168.11.0/24' }, actor, requestId)
+    expect(labsRepository.save).toHaveBeenCalledWith(expect.objectContaining({ subnet: '192.168.11.0/24' }))
+    expect(firewallService.observeSubnet).toHaveBeenCalledWith(lab.subnet)
+    expect(firewallService.blockInternet).not.toHaveBeenCalled()
+    expect(firewallService.unblockInternet).not.toHaveBeenCalled()
   })
+
+  it.each([LabStatus.BLOQUEADO, LabStatus.LIBERADO])('refuses deletion with an existing rule (stored policy %s)', async (status) => {
+    const { service, labsRepository, firewallService } = createService()
+    labsRepository.findOne.mockResolvedValue({ ...lab, status })
+    await expect(service.remove(lab.id, actor, requestId)).rejects.toMatchObject({ response: { code: 'LAB_BLOCKING_POLICY_ACTIVE' } })
+    expect(labsRepository.save).not.toHaveBeenCalled()
+    expect(firewallService.unblockInternet).not.toHaveBeenCalled()
+  })
+
+  it('commits a fifth lab before the executor can query its authorization', async () => {
+    const { service, labsRepository, firewallService, dataSource } = createService()
+    const fifth = { ...lab, id: 5, subnet: '10.5.0.0/24' }
+    labsRepository.findOne.mockResolvedValue(fifth)
+    labsRepository.save.mockImplementation(async (value) => ({ ...fifth, ...value }))
+    labsRepository.findOneOrFail.mockResolvedValue(fifth)
+    let committed = false
+    const transaction = dataSource.transaction.getMockImplementation()!
+    dataSource.transaction.mockImplementation(async (work) => { const result = await transaction(work); committed = true; return result })
+    firewallService.observeSubnet.mockResolvedValueOnce({ status: 'liberado', error: null }).mockResolvedValueOnce({ status: 'bloqueado', error: null })
+    firewallService.blockInternet.mockImplementation(async () => { expect(committed).toBe(true) })
+    await expect(service.create({ name: 'Lab 5', subnet: fifth.subnet }, actor, requestId)).resolves.toMatchObject({ id: 5 })
+    expect(firewallService.blockInternet).toHaveBeenCalledWith('10.5.0.0/24', 5)
+  })
+
+  it('keeps a newly committed lab identified for reconciliation on remote failure', async () => {
+    const { service, labsRepository, firewallService } = createService({ blockFailure: new Error('timeout') })
+    firewallService.observeSubnet.mockResolvedValue({ status: 'liberado', error: null })
+    await expect(service.create({ name: 'Lab 5', subnet: '10.5.0.0/24' }, actor, requestId)).rejects.toMatchObject({ response: { code: 'LAB_CREATED_FIREWALL_PENDING', details: { labId: lab.id } } })
+    expect(labsRepository.save).toHaveBeenCalledTimes(1)
+  })
+
 })
 
 describe('LabsService reconciliation', () => {

@@ -4,3 +4,25 @@ coverage/
 .env
 .env.*
 !.env.example
+
+# Relatorios e documentacao auxiliar
+*.md
+!README.md
+!AGENTS.md
+/docs/validation-dynamic/
+
+# Logs e artefatos gerados
+*.log
+*.tsbuildinfo
+*.zip
+.cache/
+.nyc_output/
+
+# Arquivos temporarios e locais
+*.tmp
+*.bak
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db

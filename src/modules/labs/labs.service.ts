@@ -1,6 +1,7 @@
 import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, HttpException, Injectable, NotFoundException } from '@nestjs/common'
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm'
 import { DataSource, EntityManager, IsNull, Repository } from 'typeorm'
+import { validateIpv4Cidr } from '../../common/network/ipv4-cidr'
 import { AuthenticatedUser } from '../../common/auth/authenticated-user.interface'
 import { LabTeacherAssignment } from '../../database/entities/lab-teacher-assignment.entity'
 import { UserRole } from '../../database/entities/user.entity'
@@ -26,6 +27,17 @@ export class LabsService {
     private readonly historyService: HistoryService,
     private readonly auditService: AuditService,
   ) {}
+
+  async findFirewallAuthorization(rawId: string): Promise<{ id: number; subnet: string; authorized: true }> {
+    if (!/^[1-9][0-9]{0,9}$/.test(rawId) || Number(rawId) > 2147483647) {
+      throw new BadRequestException({ message: 'Lab ID must be a positive 32-bit integer', code: 'BAD_REQUEST' })
+    }
+    // Plain MVCC read: the caller may hold this lab's write lock while waiting for SSH.
+    const lab = await this.labsRepository.findOneBy({ id: Number(rawId) })
+    if (!lab || lab.deletedAt) throw new NotFoundException({ message: 'Lab not found', code: 'LAB_NOT_FOUND' })
+    if (!validateIpv4Cidr(lab.subnet).valid) throw new ForbiddenException({ message: 'Lab subnet is invalid', code: 'LAB_FIREWALL_NOT_AUTHORIZED' })
+    return { id: lab.id, subnet: lab.subnet, authorized: true }
+  }
 
   async findAll(query: ListLabsQueryDto = {}): Promise<LabResponse[]> {
     if (query.blockId && query.withoutBlock === 'true') throw new BadRequestException({ message: 'blockId and withoutBlock=true cannot be combined', code: 'BAD_REQUEST' })
@@ -129,12 +141,12 @@ export class LabsService {
   async create(data: CreateLabDto, user: AuthenticatedUser, requestId: string): Promise<LabResponse> {
     const status = data.status ?? LabStatus.BLOQUEADO
     await this.ensureSubnetAvailable(data.subnet)
+    let response: LabResponse
     try {
-      const response = await this.dataSource.transaction(async (manager) => {
+      response = await this.dataSource.transaction(async (manager) => {
         if (data.blockId) await this.getBlock(data.blockId, manager.getRepository(Block), true)
         const labs = manager.getRepository(Lab)
         const lab = await labs.save(labs.create({ name: data.name, blockId: data.blockId ?? null, subnet: data.subnet, status, updatedBy: user.id }))
-        if (status === LabStatus.BLOQUEADO) await this.firewallService.blockInternet(lab.subnet, lab.id)
         const response = this.toResponse(await labs.findOneOrFail({ where: { id: lab.id }, relations: { block: true } }))
         await this.auditService.recordInTransaction(manager, {
           actor: user,
@@ -146,10 +158,22 @@ export class LabsService {
         })
         return response
       })
-      return response
     } catch (error) {
       this.handleUniqueViolation(error)
     }
+    // Commit first so the independent router query can see the new lab. Never
+    // erase this row on SSH failure: a remote rule may already have been applied.
+    if (status === LabStatus.BLOQUEADO) {
+      try {
+        await this.withLockedLab(response.id, async (_manager, lab) => {
+          const result = await this.applyStoredPolicy(lab)
+          if (!result.success) throw new BadGatewayException(result.error!)
+        })
+      } catch {
+        throw new BadGatewayException({ message: 'Lab created; firewall application requires reconciliation', code: 'LAB_CREATED_FIREWALL_PENDING', details: { labId: response.id } })
+      }
+    }
+    return response
   }
 
   async update(id: number, data: UpdateLabDto, user: AuthenticatedUser, requestId: string): Promise<LabResponse> {
@@ -176,18 +200,10 @@ export class LabsService {
       await this.getBlock(data.blockId, manager.getRepository(Block), true)
     }
 
-    let firewallChanged = false
-
-    if (subnetChanged && lab.status === LabStatus.BLOQUEADO) {
-      await this.firewallService.blockInternet(subnet, lab.id)
-      firewallChanged = true
-
-      try {
-        await this.firewallService.unblockInternet(lab.subnet, lab.id)
-      } catch (error) {
-        await this.compensateFirewallSubnetChange(lab.subnet, subnet, lab.id, false)
-        throw error
-      }
+    if (subnetChanged) {
+      // Unblock the old association while it is still committed and authorized.
+      // A blocked or unverified lab cannot change identity underneath its rule.
+      await this.requireReleasedFirewall(lab)
     }
 
     try {
@@ -209,9 +225,6 @@ export class LabsService {
       })
       return response
     } catch (error) {
-      if (firewallChanged) {
-        await this.compensateFirewallSubnetChange(lab.subnet, subnet, lab.id, true)
-      }
       this.handleUniqueViolation(error)
     }
   }
@@ -265,10 +278,7 @@ export class LabsService {
   async remove(id: number, user: AuthenticatedUser, requestId: string): Promise<void> {
     if (user.role !== UserRole.ADMIN) throw new ForbiddenException({ message: 'Administrator required', code: 'FORBIDDEN' })
     return this.withLockedLab(id, async (manager, lab) => {
-      if (lab.status === LabStatus.BLOQUEADO) throw new ConflictException({ message: 'Lab has an active blocking policy', code: 'LAB_BLOCKING_POLICY_ACTIVE' })
-      const observation = await this.firewallService.observeSubnet(lab.subnet)
-      if (observation.status === 'desconhecido' || observation.error) throw new BadGatewayException({ message: 'Cannot safely verify firewall state', code: 'LAB_FIREWALL_STATE_UNVERIFIED' })
-      if (observation.status === 'bloqueado') throw new ConflictException({ message: 'Lab is blocked in firewall', code: 'LAB_BLOCKING_POLICY_ACTIVE' })
+      await this.requireReleasedFirewall(lab)
       await manager.getRepository(Lab).save({ ...lab, deletedAt: new Date(), deletedBy: user.id, updatedBy: user.id })
       await this.auditService.recordInTransaction(manager, { actor: user, action: 'LAB_DELETED', resourceType: 'LAB', resourceId: id, requestId, details: { name: lab.name } })
     })
@@ -343,19 +353,10 @@ export class LabsService {
     }
   }
 
-  private async compensateFirewallSubnetChange(oldSubnet: string, newSubnet: string, labId: number, restoreOldRule: boolean): Promise<void> {
-    if (restoreOldRule) {
-      try {
-        await this.firewallService.blockInternet(oldSubnet, labId)
-      } catch {
-        // The original persistence error remains the response; the remote operation did not complete.
-      }
-    }
-
-    try {
-      await this.firewallService.unblockInternet(newSubnet, labId)
-    } catch {
-      // The original failure remains the response; a later reconciliation can remove the stale rule.
-    }
+  private async requireReleasedFirewall(lab: Lab): Promise<void> {
+    if (lab.status === LabStatus.BLOQUEADO) throw new ConflictException({ message: 'Release the lab before changing its subnet or deleting it', code: 'LAB_BLOCKING_POLICY_ACTIVE' })
+    const observation = await this.firewallService.observeSubnet(lab.subnet)
+    if (observation.status === 'desconhecido' || observation.error) throw new BadGatewayException({ message: 'Cannot safely verify firewall state', code: 'LAB_FIREWALL_STATE_UNVERIFIED' })
+    if (observation.status === 'bloqueado') throw new ConflictException({ message: 'Lab is blocked in firewall', code: 'LAB_BLOCKING_POLICY_ACTIVE' })
   }
 }

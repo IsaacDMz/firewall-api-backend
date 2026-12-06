@@ -1,0 +1,3 @@
+Defaults:labguard env_reset
+Defaults:labguard secure_path=/usr/sbin:/usr/bin:/sbin:/bin
+labguard ALL=(root) NOPASSWD: /usr/local/sbin/labguard-firewall status, /usr/local/sbin/labguard-firewall block *, /usr/local/sbin/labguard-firewall unblock *

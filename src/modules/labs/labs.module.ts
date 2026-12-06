@@ -9,10 +9,12 @@ import { Block } from '../../database/entities/block.entity'
 import { Lab } from '../../database/entities/lab.entity'
 import { LabsController } from './labs.controller'
 import { LabsService } from './labs.service'
+import { InternalFirewallController } from './internal-firewall.controller'
+import { InternalFirewallGuard } from './internal-firewall.guard'
 
 @Module({
   imports: [AuthModule, FirewallModule, HistoryModule, AuditModule, UsersModule, TypeOrmModule.forFeature([Block, Lab])],
-  controllers: [LabsController],
-  providers: [LabsService],
+  controllers: [LabsController, InternalFirewallController],
+  providers: [LabsService, InternalFirewallGuard],
 })
 export class LabsModule {}

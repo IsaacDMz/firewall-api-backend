@@ -5,6 +5,7 @@ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger'
 import helmet from 'helmet'
 import { HttpExceptionFilter } from './common/filters/http-exception.filter'
 import { AppModule } from './app.module'
+import { startInternalFirewallListener } from './config/internal-firewall-listener'
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule)
@@ -31,5 +32,6 @@ async function bootstrap() {
   SwaggerModule.setup('api/docs', app, SwaggerModule.createDocument(app, swaggerConfig))
 
   await app.listen(config.getOrThrow<number>('app.port'))
+  await startInternalFirewallListener(app, config)
 }
 bootstrap()

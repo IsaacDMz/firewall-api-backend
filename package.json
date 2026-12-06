@@ -22,7 +22,8 @@
     "migration:run": "typeorm-ts-node-commonjs migration:run -d src/database/data-source.ts",
     "migration:revert": "typeorm-ts-node-commonjs migration:revert -d src/database/data-source.ts",
     "migration:run:prod": "typeorm migration:run -d dist/database/data-source.js",
-    "prettier:check": "prettier --check \"src/**/*.ts\""
+    "prettier:check": "prettier --check \"src/**/*.ts\"",
+    "test:executor": "node deploy/router/executor.test.cjs"
   },
   "dependencies": {
     "@nestjs/common": "^12.0.0",
